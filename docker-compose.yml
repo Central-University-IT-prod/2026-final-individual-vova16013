@@ -1,0 +1,80 @@
+version: '3.8'
+
+x-minio-vars: &minio-vars
+  AWS_ACCESS_KEY_ID: "minioadmin"
+  AWS_SECRET_ACCESS_KEY: "minioadmin"
+  MLFLOW_S3_ENDPOINT_URL: "http://minio:9000"
+
+services:
+  minio:
+    image: minio/minio:RELEASE.2023-10-16T04-13-43Z
+    container_name: lookalike_minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: "minioadmin"
+      MINIO_ROOT_PASSWORD: "minioadmin"
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Служебный контейнер для создания бакетов в MinIO
+  minio-init:
+    image: minio/mc
+    container_name: lookalike_minio_init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin;
+      /usr/bin/mc mb myminio/mlflow-artifacts --ignore-existing;
+      /usr/bin/mc mb myminio/dvc-storage --ignore-existing;
+      /usr/bin/mc mb myminio/data-lake --ignore-existing;
+      exit 0;
+      "
+
+  mlflow:
+    build: .
+    container_name: lookalike_mlflow
+    ports:
+      - "5000:5000"
+    environment:
+      <<: *minio-vars
+    volumes:
+      - mlflow_data:/app/mlflow_data
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    # Запускаем MLflow, используя SQLite как бекенд и MinIO как S3 для артефактов
+    command: >
+      mlflow server
+      --backend-store-uri sqlite:////app/mlflow_data/mlflow.db
+      --default-artifact-root s3://mlflow-artifacts/
+      --host 0.0.0.0
+      --port 5000
+
+  api:
+    build: .
+    container_name: lookalike_api
+    ports:
+      - "80:80"
+    environment:
+      <<: *minio-vars
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+    volumes:
+      - ./app:/app/app # Для хот-релоада при локальной разработке
+      - ./data:/app/data
+    depends_on:
+      - mlflow
+    command: uvicorn app.main:app --host 0.0.0.0 --port 80
+
+volumes:
+  minio_data:
+  mlflow_data:

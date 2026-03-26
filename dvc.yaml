@@ -1,0 +1,9 @@
+stages:
+  train:
+    cmd: python -m app.pipeline.trainer
+    deps:
+      - data/app_storage/current/
+      - app/pipeline/trainer.py
+    outs:
+      - models/lgbm_ranker.txt
+      - models/category_encoders.pkl
